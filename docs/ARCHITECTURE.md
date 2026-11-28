@@ -156,9 +156,10 @@ Not implemented yet, and deliberately not faked. What the current code does prov
 
 - Deterministic server-side pricing: the API recomputes every line from the catalog and ignores
   client-supplied prices, so a replayed request cannot invent a price.
-- Idempotency is *not* yet implemented; `document_sequences` guarantees gap-free invoice numbers
-  but a retried POST would currently create a second sale. An offline outbox therefore needs an
-  `operation_id` unique per tenant (server-side unique index) before any queue is enabled.
+- Sales are idempotent: `sales.idempotency_key` is unique per tenant, so a retried submission
+  (double click, flaky network, replayed offline request) returns the original sale instead of
+  creating a second one. Other mutations still need the same treatment before an outbox is enabled.
+- `document_sequences` guarantees gap-free invoice numbers, allocated inside the sale transaction.
 - Immutable ledgers (`stock_movements`, `journal_entries`) give the conflict surface: inventory and
   money conflicts must be detected by version/quantity checks, never last-write-wins.
 
@@ -176,8 +177,8 @@ Real-device testing on iOS Safari and Android Chrome is required before claiming
 | --- | --- | --- |
 | A | Repository audit, architecture, design system, implementation map | **done** |
 | B | Auth, tenancy, permissions, localization, currencies, onboarding, core entities | **done** |
-| C | Products/services, customers-lite, inventory, POS, sales, pricing, payments, accounting | **done** (customers are a name on the sale for now) |
-| D | Full accounting surface (AP, expenses, reconciliation, period close), richer reports | partial — trial balance, receivables, COGS, audit log exist |
+| C | Products/services, inventory, POS, sales, pricing, payments, accounting | **done** |
+| D | Customers & suppliers, cash register, expenses, receivables/payables, purchasing, profit | **done** for the Phase 4 scope (partial returns and period close remain) |
 | E | Offline-first persistence, outbox, idempotency, conflict handling | not started |
 | F | Industry-specific workflows (tables, appointments, repairs, recipes, IMEI…) | not started — templates and fields exist, workflows do not |
 | G | Delivery, appointments, integrations, printing adapters | delivery flag only |
@@ -186,11 +187,79 @@ Real-device testing on iOS Safari and Android Chrome is required before claiming
 
 ### Explicitly not built yet
 
-- Purchase orders / goods receipts / supplier invoices (supplier model absent).
-- Customers, customer groups, loyalty, credit limits (name-only capture on sales today).
+- Purchase orders (goods receipts exist), supplier invoices as separate documents.
+- Partial sales returns / credit notes (a completed sale can only be voided as a whole).
+- Customer groups, loyalty and store credit ledgers.
 - Delivery zones, drivers, proof of delivery; appointment calendar; service tickets.
 - 58/80 mm thermal printing, PDF rendering, barcode label generation.
 - Serial/lot/expiry tracking tables (templates collect the fields; no ledger per serial yet).
 - Offline mode, service worker, IndexedDB, sync conflicts.
 - Super-admin platform console, subscriptions and feature entitlements.
 - Advanced pricing (price lists, tiered quantities, contract prices, promotions).
+
+
+---
+
+## 8. Phase 4 — business operations
+
+Implemented on top of the existing tenancy, ledger and money core. Everything below is real
+persistence with server-side authorization; no screen fabricates numbers.
+
+### Data model added (`002_operations.sql`)
+
+```
+customers, suppliers            party master data (credit limit on customers)
+cash_sessions                   one open drawer per tenant+branch+register (partial unique index)
+cash_movements                  signed drawer entries: sale, expense, customer/supplier payment, cash in/out
+expenses                        category, currency + FX snapshot, method, optional drawer link
+party_ledger                    signed sub-ledger per party: invoice (+) / payment (−), due date
+purchase_receipts(_lines)       goods received, cost basis update, cash or payable
+sales.customer_id               real customer on the sale (was a free-text name)
+sales.idempotency_key           unique per tenant → retried submissions return the original sale
+```
+
+### Rules the services enforce
+
+- **Cash drawer.** `postCashToSession` only records physical cash, and only when a register is open
+  for that branch. Expected cash is always derived (`opening + Σ movements`), never typed in; the
+  close difference posts a shortage to `5100` or an overage to `4000` so the drawer always balances
+  against the ledger. Drawer amounts are tracked in the accounting currency.
+- **Receivables / payables.** A sale that leaves a balance for a named customer writes a
+  `party_ledger` invoice with a due date (`settings.creditDays`, default 30). Payments are
+  `party_ledger` credit entries plus a journal entry (Dr cash/bank, Cr `1100` for customers;
+  Dr `2000`, Cr cash/bank for suppliers). Overpayment is refused, and a credit limit of `0` means
+  "no limit set".
+- **Aging.** FIFO allocation of payments to the oldest due invoice, bucketed current / 1–30 /
+  31–60 / 60+ from `due_date`. `pg` returns DATE columns as `Date` objects — normalise before
+  diffing or every invoice lands in the 60+ bucket.
+- **Purchasing.** Receiving stock posts the stock movement, updates the product cost basis to the
+  received unit cost (so later COGS uses it), debits `1200`, and credits either the settlement
+  account or `2000` with a supplier `party_ledger` invoice for the unpaid part.
+- **Profit.** Read from the posted ledger for the period: `4000` (net sales), `5000` (COGS),
+  `5100` (operating expenses), `2200` (tax). Historical profit never moves when prices change.
+  Lines sold with `unit_cost_minor = 0` are counted and the UI labels profit as an estimate.
+
+### API surface
+
+```
+GET  /api/cash/sessions[/current|/:id]        POST /api/cash/sessions/open
+POST /api/cash/sessions/:id/close             POST /api/cash/sessions/:id/movements
+GET  /api/expenses, /api/expenses/summary     POST /api/expenses
+GET  /api/customers|/api/suppliers            POST/PATCH the same
+GET  /api/parties/aging?type=customer|supplier
+GET  /api/parties/:type/:id/ledger            POST /api/parties/payments
+GET  /api/purchases                           POST /api/purchases
+GET  /api/reports/profit
+```
+
+Permissions added: `cash:operate`, `expenses:read|write`, `finance:read|write`,
+`purchases:read|write`, `customers:read|write`, `suppliers:read|write`. Cashiers get the drawer and
+customer lookup; inventory managers get purchasing and suppliers; auditors stay read-only.
+
+### Known limitations (reported, not hidden)
+
+- A sale can only be voided in full; partial returns and credit notes are not implemented yet.
+- The drawer is valued in the accounting currency; per-currency cash counting is not modelled.
+- An expense paid "on credit" posts to `2000` but is not attached to a supplier ledger row.
+- Purchase orders (pre-receipt approval) and supplier invoices are not modelled.
+- Offline mode is still not implemented; the idempotency key is the first building block for it.

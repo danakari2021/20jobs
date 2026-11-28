@@ -258,3 +258,123 @@ export interface AuditEvent {
   actorName: string | null;
   metadata: Record<string, unknown>;
 }
+
+/* ---------- Phase 4: operations ---------- */
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  creditLimitMinor: string;
+  isActive: boolean;
+  createdAt: string;
+  balanceMinor: string;
+}
+
+export interface AgingRow {
+  id: string;
+  name: string;
+  phone: string | null;
+  creditLimitMinor: string;
+  balanceMinor: string;
+  currentMinor: string;
+  days1to30Minor: string;
+  days31to60Minor: string;
+  over60Minor: string;
+  overdueMinor: string;
+  openInvoices: number;
+}
+
+export interface PartyLedgerEntry {
+  id: string;
+  entryType: string;
+  amountMinor: string;
+  currency: string;
+  dueDate: string | null;
+  memo: string | null;
+  createdAt: string;
+}
+
+export interface CashSession {
+  id: string;
+  branchId: string;
+  branchName: string;
+  registerName: string;
+  status: string;
+  openingCashMinor: string;
+  expectedCashMinor: string | null;
+  countedCashMinor: string | null;
+  differenceMinor: string | null;
+  note: string | null;
+  openedAt: string;
+  closedAt: string | null;
+  openedByName: string | null;
+  closedByName: string | null;
+}
+
+export interface CashMovement {
+  id: string;
+  kind: string;
+  amountMinor: string;
+  amountBaseMinor: string;
+  currency: string;
+  method: string;
+  note: string | null;
+  createdAt: string;
+  actorName: string | null;
+}
+
+export interface CashSessionView {
+  session: CashSession | null;
+  movements: CashMovement[];
+  totals: { netMinor: string; expectedCashMinor: string; movementCount: number } | null;
+}
+
+export interface Expense {
+  id: string;
+  category: string;
+  description: string;
+  amountMinor: string;
+  amountBaseMinor: string;
+  currency: string;
+  method: string;
+  spentAt: string;
+  createdAt: string;
+  branchName: string;
+  createdByName: string | null;
+}
+
+export interface PurchaseReceipt {
+  id: string;
+  number: string;
+  supplierName: string;
+  branchName: string;
+  currency: string;
+  totalMinor: string;
+  totalBaseMinor: string;
+  paidMinor: string;
+  status: string;
+  dueDate: string | null;
+  createdAt: string;
+  lineCount: string;
+}
+
+export interface ProfitReport {
+  summary: {
+    netSalesMinor: string;
+    discountsBaseMinor: string;
+    cogsMinor: string;
+    grossProfitMinor: string;
+    operatingExpensesMinor: string;
+    netProfitMinor: string;
+    taxMinor: string;
+    marginBp: number;
+  };
+  expenses: {
+    totalMinor: string;
+    categories: Array<{ category: string; totalBaseMinor: string; count: string }>;
+  };
+  dataQuality: { linesWithoutCost: number; costDataComplete: boolean };
+}

@@ -15,6 +15,10 @@ export type ModuleKey =
   | 'products'
   | 'inventory'
   | 'sales'
+  | 'purchases'
+  | 'cash'
+  | 'expenses'
+  | 'finance'
   | 'reports'
   | 'settings';
 
@@ -99,8 +103,31 @@ export const FIELD_LABELS: Record<string, Record<Locale, string>> = {
   mileage: { en: 'Mileage (km)', fa: 'کارکرد (کیلومتر)', ckb: 'ڕێپیمایی (کم)', ar: 'المسافة (كم)' },
 };
 
-const CORE_MODULES: ModuleKey[] = ['dashboard', 'pos', 'products', 'inventory', 'sales', 'reports', 'settings'];
-const SERVICE_MODULES: ModuleKey[] = ['dashboard', 'pos', 'products', 'sales', 'reports', 'settings'];
+const CORE_MODULES: ModuleKey[] = [
+  'dashboard',
+  'pos',
+  'products',
+  'inventory',
+  'sales',
+  'purchases',
+  'cash',
+  'expenses',
+  'finance',
+  'reports',
+  'settings',
+];
+/** Service businesses sell time and skills: no warehouse, no purchasing. */
+const SERVICE_MODULES: ModuleKey[] = [
+  'dashboard',
+  'pos',
+  'products',
+  'sales',
+  'cash',
+  'expenses',
+  'finance',
+  'reports',
+  'settings',
+];
 
 function tpl(t: IndustryTemplate): IndustryTemplate {
   return t;

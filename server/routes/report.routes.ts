@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { handler } from '../lib/http';
 import { requireAuth, requirePermission, resolveTenant, auth } from '../middleware/auth';
-import { dashboard, salesReport, type ReportGroup } from '../services/reports';
+import { dashboard, profitReport, salesReport, type ReportGroup } from '../services/reports';
 import { trialBalance } from '../services/ledger';
 
 export const reportRoutes = Router();
@@ -34,6 +34,21 @@ reportRoutes.get(
     res.json(
       await salesReport(tenant.id, {
         groupBy,
+        from: typeof req.query.from === 'string' ? req.query.from : undefined,
+        to: typeof req.query.to === 'string' ? req.query.to : undefined,
+        branchId: typeof req.query.branchId === 'string' ? req.query.branchId : undefined,
+      }),
+    );
+  }),
+);
+
+reportRoutes.get(
+  '/reports/profit',
+  requirePermission('reports:read'),
+  handler(async (req, res) => {
+    const { tenant } = auth(req);
+    res.json(
+      await profitReport(tenant.id, {
         from: typeof req.query.from === 'string' ? req.query.from : undefined,
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
         branchId: typeof req.query.branchId === 'string' ? req.query.branchId : undefined,

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CURRENCIES, type CurrencyCode } from '../../shared/currency';
 import {
   allocate,
@@ -15,7 +16,7 @@ import { apiGet, apiPost, ApiError } from '../api/client';
 import { useLoader } from '../hooks/useLoader';
 import { useI18n } from '../i18n';
 import { useApp } from '../state/AppContext';
-import type { ExchangeRate, Product, SaleDetail } from '../types';
+import type { CashSessionView, Customer, ExchangeRate, Product, SaleDetail } from '../types';
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Money, Qty, Select, Spinner } from '../components/ui';
 
 interface CartLine {
@@ -65,7 +66,9 @@ export function PosPage() {
       return [];
     }
   });
+  const [customerId, setCustomerId] = useState('');
   const [customerName, setCustomerName] = useState('');
+  const idempotencyRef = useRef<string | null>(null);
   const [orderDiscount, setOrderDiscount] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>(baseCurrency);
   const [tenders, setTenders] = useState<Tender[]>([{ method: 'cash', amount: '' }]);
@@ -99,6 +102,17 @@ export function PosPage() {
   const { data: rateData } = useLoader(
     () => apiGet<{ items: ExchangeRate[] }>('/tenants/current/rates'),
     [tenant?.id],
+  );
+  const { data: customerData } = useLoader(
+    () => (can('customers:read') ? apiGet<{ items: Customer[] }>('/customers') : Promise.resolve(null)),
+    [tenant?.id],
+  );
+  const { data: register } = useLoader(
+    () =>
+      branch?.id
+        ? apiGet<CashSessionView>(`/cash/sessions/current?branchId=${branch.id}`)
+        : Promise.resolve(null),
+    [tenant?.id, branch?.id],
   );
 
   const rate = useMemo(() => {
@@ -242,12 +256,20 @@ export function PosPage() {
       return;
     }
     setBusy(true);
+    const idempotencyKey =
+      idempotencyRef.current ??
+      (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `sale-${Date.now()}-${Math.round(Math.random() * 1e9)}`);
+    idempotencyRef.current = idempotencyKey;
     try {
       const response = await apiPost<{ sale: SaleDetail; changeMinor: string }>('/sales', {
         currency,
         branchId: branch?.id,
         warehouseId,
-        customerName: customerName.trim() || undefined,
+        customerId: customerId || undefined,
+        customerName: customerId ? undefined : customerName.trim() || undefined,
+        idempotencyKey,
         discount: orderDiscount.trim() || undefined,
         lines: cart.map((line) => ({
           productId: line.productId,
@@ -260,9 +282,11 @@ export function PosPage() {
         })),
       });
       setReceipt({ sale: response.sale, changeMinor: response.changeMinor });
+      idempotencyRef.current = null;
       setCart([]);
       setOrderDiscount('');
       setCustomerName('');
+      setCustomerId('');
       setTenders([{ method: 'cash', amount: '' }]);
       reloadProducts();
       toast('success', t('pos.saleCompleted'));
@@ -307,6 +331,14 @@ export function PosPage() {
                 </option>
               ))}
             </Select>
+          ) : null}
+          <Badge tone={register?.session ? 'positive' : 'warning'}>
+            {register?.session ? t('pos.registerOpen') : t('pos.registerClosed')}
+          </Badge>
+          {!register?.session ? (
+            <Link to="/cash" className="btn btn-sm">
+              {t('pos.openRegister')}
+            </Link>
           ) : null}
           <Badge tone="accent">{template.barcode ? t('pos.scanHint') : t('pos.held')}</Badge>
         </div>
@@ -476,13 +508,26 @@ export function PosPage() {
             </div>
           </div>
 
-          <Field label={t('pos.customer')}>
-            <Input
-              value={customerName}
-              onChange={(event) => setCustomerName(event.target.value)}
-              placeholder={t('pos.walkIn')}
-            />
+          <Field label={t('pos.customerAccount')}>
+            <Select value={customerId} onChange={(event) => setCustomerId(event.target.value)}>
+              <option value="">{t('pos.walkInOption')}</option>
+              {(customerData?.items ?? []).map((customer) => (
+                <option key={customer.id} value={customer.id}>
+                  {customer.name}
+                  {BigInt(customer.balanceMinor) > 0n ? ` · ${minorToDecimalString(BigInt(customer.balanceMinor), CURRENCIES[baseCurrency].minorUnits)}` : ''}
+                </option>
+              ))}
+            </Select>
           </Field>
+          {!customerId ? (
+            <Field label={t('pos.customer')}>
+              <Input
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
+                placeholder={t('pos.walkIn')}
+              />
+            </Field>
+          ) : null}
 
           <div className="stack" style={{ gap: 8 }}>
             <span className="eyebrow">{t('pos.payment')}</span>

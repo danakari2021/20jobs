@@ -11,6 +11,10 @@ import { InventoryPage } from './pages/InventoryPage';
 import { SalesPage } from './pages/SalesPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { CashPage } from './pages/CashPage';
+import { ExpensesPage } from './pages/ExpensesPage';
+import { FinancePage } from './pages/FinancePage';
+import { PurchasesPage } from './pages/PurchasesPage';
 
 function Splash() {
   return (
@@ -50,6 +54,10 @@ export function App() {
             <Route path="/products" element={<ProductsPage />} />
             <Route path="/inventory" element={<InventoryPage />} />
             <Route path="/sales" element={<SalesPage />} />
+            <Route path="/purchases" element={<PurchasesPage />} />
+            <Route path="/cash" element={<CashPage />} />
+            <Route path="/expenses" element={<ExpensesPage />} />
+            <Route path="/finance" element={<FinancePage />} />
             <Route path="/reports" element={<ReportsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>

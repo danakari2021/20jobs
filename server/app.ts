@@ -7,6 +7,10 @@ import { catalogRoutes } from './routes/catalog.routes';
 import { inventoryRoutes } from './routes/inventory.routes';
 import { salesRoutes } from './routes/sales.routes';
 import { reportRoutes } from './routes/report.routes';
+import { cashRoutes } from './routes/cash.routes';
+import { expenseRoutes } from './routes/expense.routes';
+import { partyRoutes } from './routes/party.routes';
+import { purchaseRoutes } from './routes/purchase.routes';
 import { pool } from './db/pool';
 
 export function createApp() {
@@ -35,6 +39,10 @@ export function createApp() {
   app.use('/api', inventoryRoutes);
   app.use('/api', salesRoutes);
   app.use('/api', reportRoutes);
+  app.use('/api', cashRoutes);
+  app.use('/api', expenseRoutes);
+  app.use('/api', partyRoutes);
+  app.use('/api', purchaseRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', details: null } });

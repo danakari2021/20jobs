@@ -1,4 +1,5 @@
 import { query, queryOne } from '../db/pool';
+import { expenseSummary, expensesTotalBase } from './expenses';
 import { lowStock } from './inventory';
 
 export interface DashboardOptions {
@@ -247,4 +248,98 @@ export async function auditTrail(tenantId: string, limit = 50) {
       LIMIT $2`,
     [tenantId, Math.min(limit, 200)],
   );
+}
+
+export interface ProfitOptions {
+  from?: string;
+  to?: string;
+  branchId?: string;
+}
+
+/**
+ * Profit is read from the ledger, not recomputed from today's prices: revenue
+ * and COGS are the posted 4000/5000 balances for the period, so historical
+ * figures never move when a product price changes later.
+ */
+export async function profitReport(tenantId: string, options: ProfitOptions = {}) {
+  const balances = await query<{ code: string; debit: string; credit: string }>(
+    `SELECT a.code,
+            COALESCE(SUM(jl.debit_minor), 0)::text AS debit,
+            COALESCE(SUM(jl.credit_minor), 0)::text AS credit
+       FROM journal_lines jl
+       JOIN journal_entries je ON je.id = jl.entry_id
+       JOIN accounts a ON a.id = jl.account_id
+      WHERE jl.tenant_id = $1
+        AND a.code IN ('4000', '5000', '5100', '2200')
+        AND ($2::date IS NULL OR je.entry_date >= $2::date)
+        AND ($3::date IS NULL OR je.entry_date <= $3::date)
+      GROUP BY a.code`,
+    [tenantId, options.from ?? null, options.to ?? null],
+  );
+  const byCode = new Map(balances.map((row) => [row.code, row]));
+  const net = (code: string) => {
+    const row = byCode.get(code);
+    return BigInt(row?.credit ?? '0') - BigInt(row?.debit ?? '0');
+  };
+  const expense = (code: string) => {
+    const row = byCode.get(code);
+    return BigInt(row?.debit ?? '0') - BigInt(row?.credit ?? '0');
+  };
+
+  const netSales = net('4000');
+  const cogs = expense('5000');
+  const operating = expense('5100');
+  const tax = net('2200');
+  const grossProfit = netSales - cogs;
+
+  const discounts = await queryOne<{ discounts: string; missingCost: string }>(
+    `SELECT COALESCE(SUM(CASE WHEN s.total_minor > 0
+                              THEN ROUND(s.discount_minor::numeric * s.total_base_minor::numeric / s.total_minor::numeric)
+                              ELSE 0 END), 0)::text AS discounts,
+            (SELECT COUNT(*) FROM sale_lines sl
+               JOIN sales s2 ON s2.id = sl.sale_id
+              WHERE s2.tenant_id = $1 AND s2.status = 'completed'
+                AND sl.unit_cost_minor = 0
+                AND ($2::date IS NULL OR s2.created_at >= $2::date)
+                AND ($3::date IS NULL OR s2.created_at < ($3::date + interval '1 day'))
+                AND ($4::uuid IS NULL OR s2.branch_id = $4::uuid))::text AS "missingCost"
+       FROM sales s
+      WHERE s.tenant_id = $1 AND s.status = 'completed'
+        AND ($2::date IS NULL OR s.created_at >= $2::date)
+        AND ($3::date IS NULL OR s.created_at < ($3::date + interval '1 day'))
+        AND ($4::uuid IS NULL OR s.branch_id = $4::uuid)`,
+    [tenantId, options.from ?? null, options.to ?? null, options.branchId ?? null],
+  );
+
+  const categories = await expenseSummary(tenantId, {
+    from: options.from,
+    to: options.to,
+    branchId: options.branchId,
+  });
+  const expensesTotal = await expensesTotalBase(tenantId, {
+    from: options.from,
+    to: options.to,
+    branchId: options.branchId,
+  });
+
+  return {
+    summary: {
+      netSalesMinor: netSales.toString(),
+      discountsBaseMinor: discounts?.discounts ?? '0',
+      cogsMinor: cogs.toString(),
+      grossProfitMinor: grossProfit.toString(),
+      operatingExpensesMinor: operating.toString(),
+      netProfitMinor: (grossProfit - operating).toString(),
+      taxMinor: tax.toString(),
+      marginBp: netSales > 0n ? Number((grossProfit * 10000n) / netSales) : 0,
+    },
+    expenses: {
+      totalMinor: expensesTotal.toString(),
+      categories,
+    },
+    dataQuality: {
+      linesWithoutCost: Number(discounts?.missingCost ?? 0),
+      costDataComplete: Number(discounts?.missingCost ?? 0) === 0,
+    },
+  };
 }

@@ -12,7 +12,9 @@ const saleSchema = z.object({
   currency: z.string().min(3).max(3).optional(),
   branchId: z.string().uuid().optional(),
   warehouseId: z.string().uuid().optional(),
+  customerId: z.string().uuid().optional(),
   customerName: z.string().trim().max(160).optional(),
+  idempotencyKey: z.string().min(8).max(80).optional(),
   note: z.string().max(500).optional(),
   discount: z.string().max(24).optional(),
   lines: z

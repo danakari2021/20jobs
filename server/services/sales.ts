@@ -12,6 +12,7 @@ import { DEFERRED_METHODS, PAYMENT_ACCOUNT_CODE, type PaymentMethodKey } from '.
 import { query, queryOne, withTransaction } from '../db/pool';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http';
 import { recordAudit } from '../lib/audit';
+import { postCashToSession } from './cash';
 import { applyStockMovement, defaultWarehouseForBranch } from './inventory';
 import { postJournalEntry } from './ledger';
 import { latestRate, type TenantRow } from './tenants';
@@ -35,9 +36,12 @@ export interface CreateSaleInput {
   currency?: string;
   branchId?: string;
   warehouseId?: string;
+  customerId?: string;
   customerName?: string;
   note?: string;
   discount?: string;
+  /** Retried submissions with the same key return the original sale. */
+  idempotencyKey?: string;
   lines: SaleLineInput[];
   payments: SalePaymentInput[];
 }
@@ -117,7 +121,13 @@ export async function createSale(params: {
 
   const canOverridePrice = role === 'owner' || role === 'admin' || role === 'branch_manager';
 
-  return withTransaction(async (db) => {
+  if (input.idempotencyKey) {
+    const replay = await findByIdempotencyKey(tenantId, input.idempotencyKey);
+    if (replay) return replay;
+  }
+
+  try {
+    return await withTransaction(async (db) => {
     const branch = await db.query<{ id: string; code: string }>(
       `SELECT id, code FROM branches
         WHERE tenant_id = $1 AND ($2::uuid IS NULL OR id = $2::uuid)
@@ -136,6 +146,16 @@ export async function createSale(params: {
         ).rows[0]
       : await defaultWarehouseForBranch(tenantId, branchRow.id);
     if (!warehouse) throw notFound('WAREHOUSE_NOT_FOUND');
+
+    let customer: { id: string; name: string } | null = null;
+    if (input.customerId) {
+      const found = await db.query<{ id: string; name: string }>(
+        'SELECT id, name FROM customers WHERE id = $1 AND tenant_id = $2 AND is_active = true',
+        [input.customerId, tenantId],
+      );
+      if (found.rows.length === 0) throw notFound('CUSTOMER_NOT_FOUND');
+      customer = found.rows[0];
+    }
 
     const productIds = Array.from(new Set(input.lines.map((line) => line.productId)));
     const products = await db.query<SaleProductRow>(
@@ -250,17 +270,19 @@ export async function createSale(params: {
     const number = await nextSaleNumber(db, tenantId, branchRow.id, tenant.invoice_prefix, branchRow.code);
     const saleRow = await db.query<{ id: string }>(
       `INSERT INTO sales
-         (tenant_id, branch_id, warehouse_id, number, customer_name, status, currency,
-          fx_rate_num, fx_rate_scale, subtotal_minor, discount_minor, tax_minor, total_minor,
-          total_base_minor, paid_minor, change_minor, payment_summary, cashier_user_id)
-       VALUES ($1,$2,$3,$4,$5,'completed',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+         (tenant_id, branch_id, warehouse_id, number, customer_name, customer_id, idempotency_key,
+          status, currency, fx_rate_num, fx_rate_scale, subtotal_minor, discount_minor, tax_minor,
+          total_minor, total_base_minor, paid_minor, change_minor, payment_summary, cashier_user_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'completed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        RETURNING id`,
       [
         tenantId,
         branchRow.id,
         warehouse.id,
         number,
-        input.customerName?.trim() || null,
+        customer?.name ?? (input.customerName?.trim() || null),
+        customer?.id ?? null,
+        input.idempotencyKey ?? null,
         saleCurrency,
         rate.num.toString(),
         rate.scale.toString(),
@@ -416,6 +438,67 @@ export async function createSale(params: {
       lines: journalLines,
     });
 
+    // ---- receivable account for this customer ----
+    if (receivableBaseMinor > 0n && customer) {
+      const limitRow = await db.query<{ credit_limit_minor: string }>(
+        'SELECT credit_limit_minor::text FROM customers WHERE id = $1 AND tenant_id = $2',
+        [customer.id, tenantId],
+      );
+      const limit = BigInt(limitRow.rows[0]?.credit_limit_minor ?? '0');
+      if (limit > 0n) {
+        const balanceRow = await db.query<{ balance: string }>(
+          `SELECT COALESCE(SUM(amount_minor), 0)::text AS balance
+             FROM party_ledger
+            WHERE tenant_id = $1 AND party_type = 'customer' AND party_id = $2`,
+          [tenantId, customer.id],
+        );
+        if (BigInt(balanceRow.rows[0].balance) + receivableBaseMinor > limit) {
+          throw conflict('CREDIT_LIMIT_EXCEEDED', `${customer.name} has reached the credit limit`);
+        }
+      }
+      const creditDays = Math.min(
+        Math.max(Math.trunc(Number((tenant.settings as Record<string, unknown>)?.creditDays ?? 30)) || 30, 0),
+        365,
+      );
+      await db.query(
+        `INSERT INTO party_ledger
+           (tenant_id, party_type, party_id, entry_type, amount_minor, currency, due_date, memo, ref_type, ref_id, actor_user_id)
+         VALUES ($1,'customer',$2,'invoice',$3,$4, CURRENT_DATE + $5::int, $6, 'sale', $7, $8)`,
+        [
+          tenantId,
+          customer.id,
+          receivableBaseMinor.toString(),
+          tenant.base_currency,
+          creditDays,
+          `Sale ${number}`,
+          saleId,
+          actorUserId,
+        ],
+      );
+    }
+
+    // ---- cash drawer: only physical cash lands in the register ----
+    const cashTendered = payments
+      .filter((payment) => payment.method === 'cash')
+      .reduce((sum, payment) => sum + payment.amountMinor, 0n);
+    const cashChange = changeMinor > cashTendered ? cashTendered : changeMinor;
+    const cashNetMinor = cashTendered - cashChange;
+    if (cashNetMinor > 0n) {
+      await postCashToSession(db, {
+        tenantId,
+        branchId: branchRow.id,
+        kind: 'sale',
+        amountMinor: cashNetMinor,
+        currency: saleCurrency,
+        amountBaseMinor: convertMinor(cashNetMinor, saleCurrency, tenant.base_currency, rate.scale, rate.num),
+        method: 'cash',
+        refType: 'sale',
+        refId: saleId,
+        note: number,
+        actorUserId,
+      });
+    }
+
     await recordAudit(db, {
       tenantId,
       actorUserId,
@@ -432,7 +515,36 @@ export async function createSale(params: {
     });
 
     return { saleId, number, changeMinor: changeMinor.toString(), totalBaseMinor: totalBaseMinor.toString() };
-  });
+    });
+  } catch (error) {
+    // A concurrent duplicate submission loses the unique race, not the sale.
+    if (input.idempotencyKey && (error as { code?: string }).code === '23505') {
+      const replay = await findByIdempotencyKey(tenantId, input.idempotencyKey);
+      if (replay) return replay;
+    }
+    throw error;
+  }
+}
+
+async function findByIdempotencyKey(tenantId: string, key: string) {
+  const row = await queryOne<{
+    id: string;
+    number: string;
+    change_minor: string;
+    total_base_minor: string;
+  }>(
+    `SELECT id, number, change_minor::text, total_base_minor::text
+       FROM sales WHERE tenant_id = $1 AND idempotency_key = $2`,
+    [tenantId, key],
+  );
+  if (!row) return null;
+  return {
+    saleId: row.id,
+    number: row.number,
+    changeMinor: row.change_minor,
+    totalBaseMinor: row.total_base_minor,
+    duplicate: true,
+  };
 }
 
 export async function listSales(

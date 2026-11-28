@@ -78,15 +78,17 @@ export function Field({
   error,
   children,
   className = '',
+  style,
 }: {
   label?: string;
   hint?: string;
   error?: string | null;
   children: ReactNode;
   className?: string;
+  style?: CSSProperties;
 }) {
   return (
-    <label className={`field ${className}`}>
+    <label className={`field ${className}`} style={style}>
       {label ? <span className="label">{label}</span> : null}
       {children}
       {error ? <span className="error-text">{error}</span> : hint ? <span className="hint">{hint}</span> : null}

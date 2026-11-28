@@ -3,7 +3,7 @@ import { downloadCsv, apiGet, ApiError } from '../api/client';
 import { useLoader } from '../hooks/useLoader';
 import { useI18n } from '../i18n';
 import { useApp } from '../state/AppContext';
-import type { ReportData, TrialBalanceData } from '../types';
+import type { ProfitReport, ReportData, TrialBalanceData } from '../types';
 import { Badge, Button, Card, EmptyState, Field, Input, Money, PageHeader, Qty, Spinner } from '../components/ui';
 import { BarList } from '../components/charts';
 
@@ -26,6 +26,10 @@ export function ReportsPage() {
   const { data, loading } = useLoader(
     () => apiGet<ReportData>(`/reports/sales?groupBy=${groupBy}&from=${from}&to=${to}`),
     [tenant?.id, groupBy, from, to],
+  );
+  const { data: profit } = useLoader(
+    () => apiGet<ProfitReport>(`/reports/profit?from=${from}&to=${to}`),
+    [tenant?.id, from, to],
   );
   const { data: balance } = useLoader(
     () => (can('accounting:read') ? apiGet<TrialBalanceData>(`/reports/trial-balance?from=${from}&to=${to}`) : Promise.resolve(null)),
@@ -74,6 +78,58 @@ export function ReportsPage() {
           ))}
         </div>
       </Card>
+
+      {profit ? (
+        <Card className="stack">
+          <div className="row-between">
+            <div className="eyebrow">{t('reports.profitTitle')}</div>
+            <Badge tone={profit.dataQuality.costDataComplete ? 'positive' : 'warning'}>
+              {profit.dataQuality.costDataComplete
+                ? t('reports.balanced')
+                : t('reports.costIncomplete')}
+            </Badge>
+          </div>
+          <div className="kpi-grid">
+            <div className="kpi">
+              <span className="kpi-label">{t('reports.netSales')}</span>
+              <span className="kpi-value">
+                <Money minor={profit.summary.netSalesMinor} currency={currency} />
+              </span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">{t('reports.cogs')}</span>
+              <span className="kpi-value">
+                <Money minor={profit.summary.cogsMinor} currency={currency} />
+              </span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">{t('reports.grossProfit')}</span>
+              <span className="kpi-value">
+                <Money minor={profit.summary.grossProfitMinor} currency={currency} />
+              </span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">{t('reports.operatingExpenses')}</span>
+              <span className="kpi-value">
+                <Money minor={profit.summary.operatingExpensesMinor} currency={currency} />
+              </span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">{t('reports.netProfit')}</span>
+              <span
+                className="kpi-value"
+                style={{ color: BigInt(profit.summary.netProfitMinor) < 0n ? 'var(--danger)' : 'var(--positive)' }}
+              >
+                <Money minor={profit.summary.netProfitMinor} currency={currency} />
+              </span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">{t('reports.margin')}</span>
+              <span className="kpi-value">{(profit.summary.marginBp / 100).toFixed(1)}%</span>
+            </div>
+          </div>
+        </Card>
+      ) : null}
 
       {loading && !data ? (
         <Spinner label={t('state.loading')} />
