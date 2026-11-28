@@ -32,6 +32,17 @@ export interface SalePaymentInput {
   reference?: string;
 }
 
+export type SaleChannel = 'POS' | 'STOREFRONT' | 'CUSTOMER_APP' | 'ADMIN';
+
+export type SalePaymentStatus = 'paid' | 'unpaid' | 'partial' | 'pending_verification' | 'refunded' | 'failed';
+
+export interface SaleFulfillmentInput {
+  mode: 'pickup' | 'delivery' | 'appointment' | 'quote' | 'walk_in';
+  status?: string;
+  address?: Record<string, string> | null;
+  zoneId?: string | null;
+}
+
 export interface CreateSaleInput {
   currency?: string;
   branchId?: string;
@@ -44,6 +55,21 @@ export interface CreateSaleInput {
   idempotencyKey?: string;
   lines: SaleLineInput[];
   payments: SalePaymentInput[];
+  /** Channel that created the order; POS is the default. */
+  channel?: SaleChannel;
+  /** Online orders start pending confirmation instead of completed. */
+  status?: 'completed' | 'pending';
+  /** Allow a total that is not tendered yet (cash on delivery, pickup, transfer). */
+  allowUnpaid?: boolean;
+  paymentStatus?: SalePaymentStatus;
+  fulfillment?: SaleFulfillmentInput;
+  /** Non-stock charges such as a delivery fee, in the sale currency. */
+  fees?: Array<{ name: string; amount: string }>;
+  customerNote?: string;
+  publicToken?: string;
+  metadata?: Record<string, unknown>;
+  /** Stock movement kind, so online sales stay distinguishable in stock history. */
+  stockKind?: string;
 }
 
 interface SaleProductRow {
@@ -94,7 +120,7 @@ async function nextSaleNumber(
 export async function createSale(params: {
   tenantId: string;
   tenant: TenantRow;
-  actorUserId: string;
+  actorUserId: string | null;
   role: string;
   input: CreateSaleInput;
 }) {
@@ -120,6 +146,20 @@ export async function createSale(params: {
   }
 
   const canOverridePrice = role === 'owner' || role === 'admin' || role === 'branch_manager';
+
+  // Charges such as a delivery fee are real order lines but never touch stock.
+  const feeLines: Array<{ name: string; amountMinor: bigint }> = [];
+  for (const fee of input.fees ?? []) {
+    let amountMinor: bigint;
+    try {
+      amountMinor = parseDecimalToMinor(fee.amount, saleDp);
+    } catch {
+      throw badRequest('INVALID_AMOUNT', 'A charge on this order is not a valid amount');
+    }
+    if (amountMinor < 0n) throw badRequest('INVALID_AMOUNT');
+    if (amountMinor > 0n) feeLines.push({ name: fee.name.trim().slice(0, 120) || 'Charge', amountMinor });
+  }
+  const feesMinor = feeLines.reduce((sum, fee) => sum + fee.amountMinor, 0n);
 
   if (input.idempotencyKey) {
     const replay = await findByIdempotencyKey(tenantId, input.idempotencyKey);
@@ -212,7 +252,7 @@ export async function createSale(params: {
       });
     }
 
-    const subtotalMinor = lines.reduce((sum, line) => sum + line.grossMinor, 0n);
+    const subtotalMinor = lines.reduce((sum, line) => sum + line.grossMinor, 0n) + feesMinor;
     let discountMinor = lines.reduce((sum, line) => sum + line.discountMinor, 0n);
     const orderDiscount = input.discount ? parseDecimalToMinor(input.discount, saleDp) : 0n;
     if (orderDiscount < 0n) throw badRequest('INVALID_DISCOUNT');
@@ -232,7 +272,7 @@ export async function createSale(params: {
     }
 
     const taxMinor = lines.reduce((sum, line) => sum + line.taxMinor, 0n);
-    const totalMinor = lines.reduce((sum, line) => sum + line.totalMinor, 0n);
+    const totalMinor = lines.reduce((sum, line) => sum + line.totalMinor, 0n) + feesMinor;
     if (totalMinor <= 0n) throw badRequest('ZERO_TOTAL', 'Sale total must be greater than zero');
 
     const totalBaseMinor = convertMinor(
@@ -262,18 +302,27 @@ export async function createSale(params: {
     const changeMinor = tendered > totalMinor ? tendered - totalMinor : 0n;
     const paidMinor = tendered - changeMinor;
     const receivableMinor = totalMinor - paidMinor;
-    if (receivableMinor > 0n && deferred === 0n) {
+    if (receivableMinor > 0n && deferred === 0n && !input.allowUnpaid) {
       throw badRequest('INSUFFICIENT_PAYMENT', 'Tendered amount does not cover the total');
     }
 
     // ---- persist sale ----
+    const status = input.status ?? 'completed';
+    const paymentStatus: SalePaymentStatus =
+      input.paymentStatus ?? (paidMinor >= totalMinor ? 'paid' : paidMinor > 0n ? 'partial' : 'unpaid');
+    const fulfillmentStatus = input.fulfillment?.status ?? (status === 'completed' ? 'completed' : 'pending');
+    const channel: SaleChannel = input.channel ?? 'POS';
+
     const number = await nextSaleNumber(db, tenantId, branchRow.id, tenant.invoice_prefix, branchRow.code);
     const saleRow = await db.query<{ id: string }>(
       `INSERT INTO sales
          (tenant_id, branch_id, warehouse_id, number, customer_name, customer_id, idempotency_key,
           status, currency, fx_rate_num, fx_rate_scale, subtotal_minor, discount_minor, tax_minor,
-          total_minor, total_base_minor, paid_minor, change_minor, payment_summary, cashier_user_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'completed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+          total_minor, total_base_minor, paid_minor, change_minor, payment_summary, cashier_user_id,
+          source_channel, payment_status, fulfillment_mode, fulfillment_status, delivery_address,
+          customer_note, channel_metadata, public_token)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+               $21,$22,$23,$24,$25,$26,$27,$28)
        RETURNING id`,
       [
         tenantId,
@@ -283,6 +332,7 @@ export async function createSale(params: {
         customer?.name ?? (input.customerName?.trim() || null),
         customer?.id ?? null,
         input.idempotencyKey ?? null,
+        status,
         saleCurrency,
         rate.num.toString(),
         rate.scale.toString(),
@@ -297,14 +347,22 @@ export async function createSale(params: {
           payments.map((p) => ({ method: p.method, amountMinor: p.amountMinor.toString(), deferred: DEFERRED.has(p.method) })),
         ),
         actorUserId,
+        channel,
+        paymentStatus,
+        input.fulfillment?.mode ?? null,
+        fulfillmentStatus,
+        input.fulfillment?.address ? JSON.stringify(input.fulfillment.address) : null,
+        input.customerNote?.trim().slice(0, 1000) || null,
+        JSON.stringify({ ...(input.metadata ?? {}), zoneId: input.fulfillment?.zoneId ?? null, note: input.note ?? null }),
+        input.publicToken ?? null,
       ],
     );
     const saleId = saleRow.rows[0].id;
 
-    const baseShares = allocate(
-      totalBaseMinor,
-      lines.map((line) => line.totalMinor),
-    );
+    const baseShares = allocate(totalBaseMinor, [
+      ...lines.map((line) => line.totalMinor),
+      ...feeLines.map((fee) => fee.amountMinor),
+    ]);
 
     for (const [index, line] of lines.entries()) {
       await db.query(
@@ -327,6 +385,22 @@ export async function createSale(params: {
           line.totalMinor.toString(),
           baseShares[index].toString(),
           line.unitCostMinor.toString(),
+        ],
+      );
+    }
+
+    for (const [index, fee] of feeLines.entries()) {
+      await db.query(
+        `INSERT INTO sale_lines
+           (sale_id, tenant_id, product_id, name, sku, unit, qty_milli, unit_price_minor,
+            discount_minor, tax_rate_bp, tax_minor, line_total_minor, line_total_base_minor, unit_cost_minor)
+         VALUES ($1,$2,NULL,$3,NULL,'charge',1000,$4,0,0,0,$4,$5,0)`,
+        [
+          saleId,
+          tenantId,
+          fee.name,
+          fee.amountMinor.toString(),
+          baseShares[lines.length + index].toString(),
         ],
       );
     }
@@ -355,7 +429,7 @@ export async function createSale(params: {
         warehouseId: warehouse.id,
         productId: line.product.id,
         deltaMilli: -line.qtyMilli,
-        kind: 'sale',
+        kind: input.stockKind ?? 'sale',
         unitCostMinor: line.unitCostMinor,
         refType: 'sale',
         refId: saleId,
@@ -502,11 +576,14 @@ export async function createSale(params: {
     await recordAudit(db, {
       tenantId,
       actorUserId,
-      action: 'sale.completed',
+      action: channel === 'POS' ? 'sale.completed' : 'order.placed',
       entityType: 'sale',
       entityId: saleId,
       metadata: {
         number,
+        channel,
+        status,
+        paymentStatus,
         totalMinor: totalMinor.toString(),
         currency: saleCurrency,
         baseMinor: totalBaseMinor.toString(),
@@ -514,7 +591,19 @@ export async function createSale(params: {
       },
     });
 
-    return { saleId, number, changeMinor: changeMinor.toString(), totalBaseMinor: totalBaseMinor.toString() };
+    return {
+      saleId,
+      number,
+      changeMinor: changeMinor.toString(),
+      totalBaseMinor: totalBaseMinor.toString(),
+      branchId: branchRow.id,
+      warehouseId: warehouse.id,
+      status,
+      paymentStatus,
+      fulfillmentStatus,
+      publicToken: input.publicToken ?? null,
+      duplicate: false,
+    };
     });
   } catch (error) {
     // A concurrent duplicate submission loses the unique race, not the sale.
@@ -532,8 +621,15 @@ async function findByIdempotencyKey(tenantId: string, key: string) {
     number: string;
     change_minor: string;
     total_base_minor: string;
+    branch_id: string;
+    warehouse_id: string;
+    status: string;
+    payment_status: string;
+    fulfillment_status: string | null;
+    public_token: string | null;
   }>(
-    `SELECT id, number, change_minor::text, total_base_minor::text
+    `SELECT id, number, change_minor::text, total_base_minor::text, branch_id, warehouse_id,
+            status, payment_status, fulfillment_status, public_token
        FROM sales WHERE tenant_id = $1 AND idempotency_key = $2`,
     [tenantId, key],
   );
@@ -543,13 +639,27 @@ async function findByIdempotencyKey(tenantId: string, key: string) {
     number: row.number,
     changeMinor: row.change_minor,
     totalBaseMinor: row.total_base_minor,
+    branchId: row.branch_id,
+    warehouseId: row.warehouse_id,
+    status: row.status,
+    paymentStatus: row.payment_status,
+    fulfillmentStatus: row.fulfillment_status,
+    publicToken: row.public_token,
     duplicate: true,
   };
 }
 
 export async function listSales(
   tenantId: string,
-  options: { from?: string; to?: string; branchId?: string; status?: string; page?: number; pageSize?: number } = {},
+  options: {
+    from?: string;
+    to?: string;
+    branchId?: string;
+    status?: string;
+    channel?: string;
+    page?: number;
+    pageSize?: number;
+  } = {},
 ) {
   const params: unknown[] = [tenantId];
   const filters = ['s.tenant_id = $1'];
@@ -573,6 +683,11 @@ export async function listSales(
   const page = Math.max(options.page ?? 1, 1);
   params.push(pageSize, (page - 1) * pageSize);
 
+  if (options.channel) {
+    params.push(options.channel);
+    filters.push(`s.source_channel = $${params.length}`);
+  }
+
   const rows = await query<{
     id: string;
     number: string;
@@ -584,12 +699,18 @@ export async function listSales(
     createdAt: string;
     cashierName: string | null;
     lineCount: string;
+    sourceChannel: string;
+    paymentStatus: string;
+    fulfillmentStatus: string | null;
   }>(
     `SELECT s.id, s.number, s.status, s.currency,
             s.customer_name AS "customerName",
             s.total_minor::text AS "totalMinor",
             s.total_base_minor::text AS "totalBaseMinor",
             s.created_at AS "createdAt",
+            s.source_channel AS "sourceChannel",
+            s.payment_status AS "paymentStatus",
+            s.fulfillment_status AS "fulfillmentStatus",
             u.full_name AS "cashierName",
             (SELECT COUNT(*) FROM sale_lines sl WHERE sl.sale_id = s.id)::text AS "lineCount"
        FROM sales s
@@ -627,6 +748,16 @@ interface SaleHeader extends QueryResultRow {
   createdAt: string;
   branchName: string;
   cashierName: string | null;
+  sourceChannel: string;
+  paymentStatus: string;
+  fulfillmentMode: string | null;
+  fulfillmentStatus: string | null;
+  deliveryAddress: Record<string, string> | null;
+  customerNote: string | null;
+  channelMetadata: Record<string, unknown>;
+  customerId: string | null;
+  customerPhone: string | null;
+  publicToken: string | null;
 }
 
 export async function getSale(tenantId: string, saleId: string) {
@@ -637,17 +768,35 @@ export async function getSale(tenantId: string, saleId: string) {
             s.total_base_minor::text AS "totalBaseMinor", s.paid_minor::text AS "paidMinor",
             s.change_minor::text AS "changeMinor", s.fx_rate_num::text AS "fxRateNum",
             s.fx_rate_scale::text AS "fxRateScale", s.created_at AS "createdAt",
-            b.name AS "branchName", u.full_name AS "cashierName", t.base_currency AS "baseCurrency"
+            b.name AS "branchName", u.full_name AS "cashierName", t.base_currency AS "baseCurrency",
+            s.source_channel AS "sourceChannel", s.payment_status AS "paymentStatus",
+            s.fulfillment_mode AS "fulfillmentMode", s.fulfillment_status AS "fulfillmentStatus",
+            s.delivery_address AS "deliveryAddress", s.customer_note AS "customerNote",
+            s.channel_metadata AS "channelMetadata", s.customer_id AS "customerId",
+            c.phone AS "customerPhone", s.public_token AS "publicToken"
        FROM sales s
        JOIN branches b ON b.id = s.branch_id
        JOIN tenants t ON t.id = s.tenant_id
        LEFT JOIN users u ON u.id = s.cashier_user_id
+       LEFT JOIN customers c ON c.id = s.customer_id
       WHERE s.tenant_id = $1 AND s.id = $2`,
     [tenantId, saleId],
   );
   if (!sale) throw notFound('SALE_NOT_FOUND');
 
-  const lines = await query(
+  const lines = await query<{
+    id: string;
+    name: string;
+    sku: string | null;
+    unit: string;
+    qtyMilli: string;
+    unitPriceMinor: string;
+    discountMinor: string;
+    taxMinor: string;
+    lineTotalMinor: string;
+    taxRateBp: number;
+    productId: string | null;
+  }>(
     `SELECT id, name, sku, unit, qty_milli::text AS "qtyMilli",
             unit_price_minor::text AS "unitPriceMinor", discount_minor::text AS "discountMinor",
             tax_minor::text AS "taxMinor", line_total_minor::text AS "lineTotalMinor",
@@ -655,20 +804,44 @@ export async function getSale(tenantId: string, saleId: string) {
        FROM sale_lines WHERE sale_id = $1 ORDER BY id`,
     [saleId],
   );
-  const payments = await query(
+  const payments = await query<{
+    id: string;
+    method: string;
+    amountMinor: string;
+    currency: string;
+    amountBaseMinor: string;
+    reference: string | null;
+  }>(
     `SELECT id, method, amount_minor::text AS "amountMinor", currency,
             amount_base_minor::text AS "amountBaseMinor", reference
        FROM sale_payments WHERE sale_id = $1 ORDER BY created_at`,
     [saleId],
   );
-  return { ...sale, lines, payments };
+  const history = await query<{
+    status: string;
+    paymentStatus: string | null;
+    note: string | null;
+    actorKind: string;
+    at: string;
+  }>(
+    `SELECT status, payment_status AS "paymentStatus", note, actor_kind AS "actorKind",
+            created_at AS "at"
+       FROM order_status_history WHERE sale_id = $1 ORDER BY created_at`,
+    [saleId],
+  );
+  return { ...sale, lines, payments, history };
 }
 
 /**
  * Voids a completed sale without deleting anything: stock is returned through
  * reversing movements and the ledger receives a mirror-image entry.
  */
-export async function voidSale(tenantId: string, actorUserId: string, saleId: string) {
+export async function voidSale(
+  tenantId: string,
+  actorUserId: string | null,
+  saleId: string,
+  options: { statuses?: string[]; newStatus?: 'voided' | 'cancelled'; reason?: string } = {},
+) {
   return withTransaction(async (db) => {
     const sale = await db.query<{
       id: string;
@@ -676,13 +849,17 @@ export async function voidSale(tenantId: string, actorUserId: string, saleId: st
       status: string;
       warehouse_id: string;
       currency: string;
-    }>('SELECT id, number, status, warehouse_id, currency FROM sales WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [
-      tenantId,
-      saleId,
-    ]);
+      customer_id: string | null;
+    }>(
+      'SELECT id, number, status, warehouse_id, currency, customer_id FROM sales WHERE tenant_id = $1 AND id = $2 FOR UPDATE',
+      [tenantId, saleId],
+    );
     if (sale.rows.length === 0) throw notFound('SALE_NOT_FOUND');
     const row = sale.rows[0];
-    if (row.status !== 'completed') throw conflict('SALE_NOT_VOIDABLE', 'Only completed sales can be voided');
+    const allowedStatuses = options.statuses ?? ['completed'];
+    if (!allowedStatuses.includes(row.status)) {
+      throw conflict('SALE_NOT_VOIDABLE', 'This order can no longer be cancelled');
+    }
 
     const lines = await db.query<{ product_id: string | null; qty_milli: string; unit_cost_minor: string }>(
       'SELECT product_id, qty_milli::text, unit_cost_minor::text FROM sale_lines WHERE sale_id = $1',
@@ -741,10 +918,35 @@ export async function voidSale(tenantId: string, actorUserId: string, saleId: st
       })),
     });
 
+    // Reversing the invoice keeps the customer's receivable at zero.
+    const ledger = await db.query<{ amount: string }>(
+      `SELECT COALESCE(SUM(amount_minor), 0)::text AS amount
+         FROM party_ledger
+        WHERE tenant_id = $1 AND party_type = 'customer' AND ref_type = 'sale' AND ref_id = $2`,
+      [tenantId, saleId],
+    );
+    const outstanding = BigInt(ledger.rows[0]?.amount ?? '0');
+    if (outstanding !== 0n && row.customer_id) {
+      await db.query(
+        `INSERT INTO party_ledger
+           (tenant_id, party_type, party_id, entry_type, amount_minor, currency, memo, ref_type, ref_id, actor_user_id)
+         VALUES ($1,'customer',$2,'adjustment',$3,$4,$5,'sale',$6,$7)`,
+        [
+          tenantId,
+          row.customer_id,
+          (-outstanding).toString(),
+          baseCurrencyRow?.base_currency ?? row.currency,
+          options.reason ?? `Reversal ${row.number}`,
+          saleId,
+          actorUserId,
+        ],
+      );
+    }
+
     await db.query('UPDATE sales SET status = $3, voided_at = now(), voided_by = $4 WHERE id = $1 AND tenant_id = $2', [
       saleId,
       tenantId,
-      'voided',
+      options.newStatus ?? 'voided',
       actorUserId,
     ]);
 

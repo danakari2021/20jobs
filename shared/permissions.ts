@@ -44,6 +44,9 @@ export const PERMISSIONS = [
   'customers:write',
   'suppliers:read',
   'suppliers:write',
+  'storefront:read',
+  'storefront:manage',
+  'storefront:orders',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -61,6 +64,7 @@ const READ_ONLY: Permission[] = [
   'purchases:read',
   'customers:read',
   'suppliers:read',
+  'storefront:read',
 ];
 
 export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
@@ -90,6 +94,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'customers:write',
     'suppliers:read',
     'suppliers:write',
+    'storefront:read',
+    'storefront:manage',
+    'storefront:orders',
   ],
   accountant: [
     'dashboard:read',
@@ -109,8 +116,19 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'customers:write',
     'suppliers:read',
     'suppliers:write',
+    'storefront:read',
+    'storefront:orders',
   ],
-  cashier: ['dashboard:read', 'products:read', 'sales:read', 'sales:create', 'cash:operate', 'customers:read'],
+  cashier: [
+    'dashboard:read',
+    'products:read',
+    'sales:read',
+    'sales:create',
+    'cash:operate',
+    'customers:read',
+    'storefront:read',
+    'storefront:orders',
+  ],
   inventory_manager: [
     'dashboard:read',
     'products:read',
@@ -131,8 +149,10 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'sales:create',
     'cash:operate',
     'customers:read',
+    'storefront:read',
+    'storefront:orders',
   ],
-  technician: ['dashboard:read', 'products:read', 'sales:read'],
+  technician: ['dashboard:read', 'products:read', 'sales:read', 'storefront:read'],
   delivery: ['dashboard:read', 'sales:read'],
   auditor: READ_ONLY,
 };

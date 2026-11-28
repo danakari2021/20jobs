@@ -77,7 +77,7 @@ export async function applyStockMovement(
     refType?: string;
     refId?: string;
     note?: string | null;
-    actorUserId: string;
+    actorUserId: string | null;
   },
 ): Promise<bigint> {
   const result = await db.query<{ qty_milli: string }>(

@@ -6,6 +6,7 @@ import { I18nProvider } from './i18n';
 import { ToastHost } from './components/ui';
 import { App } from './App';
 import './styles.css';
+import './storefront/storefront.css';
 
 function I18nBridge({ children }: { children: React.ReactNode }) {
   const { locale } = useApp();

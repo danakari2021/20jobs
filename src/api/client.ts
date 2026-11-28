@@ -30,7 +30,7 @@ export function setActiveTenantId(tenantId: string | null): void {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   tenantId?: string | null;
   signal?: AbortSignal;
@@ -76,6 +76,8 @@ export const apiPost = <T>(path: string, body?: unknown, options?: Omit<RequestO
   api<T>(path, { ...options, method: 'POST', body });
 export const apiPatch = <T>(path: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>
   api<T>(path, { ...options, method: 'PATCH', body });
+export const apiPut = <T>(path: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+  api<T>(path, { ...options, method: 'PUT', body });
 export const apiDelete = <T>(path: string, options?: Omit<RequestOptions, 'method' | 'body'>) =>
   api<T>(path, { ...options, method: 'DELETE' });
 

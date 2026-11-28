@@ -103,6 +103,9 @@ export interface SaleListItem {
   createdAt: string;
   cashierName: string | null;
   lineCount: string;
+  sourceChannel?: string;
+  paymentStatus?: string;
+  fulfillmentStatus?: string | null;
 }
 
 export interface SaleLine {
@@ -132,6 +135,9 @@ export interface SaleDetail {
   id: string;
   number: string;
   status: string;
+  sourceChannel?: string;
+  paymentStatus?: string;
+  fulfillmentStatus?: string | null;
   currency: string;
   baseCurrency: string;
   customerName: string | null;

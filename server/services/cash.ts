@@ -109,7 +109,7 @@ export async function postCashToSession(
     refType?: string;
     refId?: string | null;
     note?: string | null;
-    actorUserId: string;
+    actorUserId: string | null;
   },
 ): Promise<string | null> {
   if (input.amountBaseMinor === 0n) return null;

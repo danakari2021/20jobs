@@ -24,6 +24,7 @@ const NAV: NavItem[] = [
   { key: 'nav.cash', module: 'cash', to: '/cash', icon: '💵', permission: 'cash:operate' },
   { key: 'nav.expenses', module: 'expenses', to: '/expenses', icon: '💸', permission: 'expenses:read' },
   { key: 'nav.finance', module: 'finance', to: '/finance', icon: '📒', permission: 'finance:read' },
+  { key: 'nav.storefront', module: 'storefront', to: '/storefront', icon: '🛍️', permission: 'storefront:read' },
   { key: 'nav.reports', module: 'reports', to: '/reports', icon: '📈', permission: 'reports:read' },
   { key: 'nav.settings', module: 'settings', to: '/settings', icon: '⚙️', permission: 'settings:read' },
 ];

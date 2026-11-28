@@ -20,6 +20,7 @@ export type ModuleKey =
   | 'expenses'
   | 'finance'
   | 'reports'
+  | 'storefront'
   | 'settings';
 
 export type MetricKey =
@@ -114,6 +115,7 @@ const CORE_MODULES: ModuleKey[] = [
   'expenses',
   'finance',
   'reports',
+  'storefront',
   'settings',
 ];
 /** Service businesses sell time and skills: no warehouse, no purchasing. */
@@ -126,6 +128,7 @@ const SERVICE_MODULES: ModuleKey[] = [
   'expenses',
   'finance',
   'reports',
+  'storefront',
   'settings',
 ];
 

@@ -7,6 +7,7 @@ export const en = {
   'nav.products': 'Catalog',
   'nav.inventory': 'Inventory',
   'nav.sales': 'Sales',
+  'nav.storefront': 'Online store',
   'nav.reports': 'Reports',
   'nav.settings': 'Settings',
 

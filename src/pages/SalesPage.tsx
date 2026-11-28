@@ -114,9 +114,22 @@ export function SalesPage() {
                       <Money minor={sale.totalMinor} currency={sale.currency} />
                     </td>
                     <td>
-                      <Badge tone={sale.status === 'voided' ? 'danger' : 'positive'}>
-                        {sale.status === 'voided' ? t('sales.voided') : t('sales.completed')}
-                      </Badge>
+                      <div className="row" style={{ gap: 6 }}>
+                        <Badge
+                          tone={
+                            sale.status === 'voided' || sale.status === 'cancelled'
+                              ? 'danger'
+                              : sale.status === 'completed'
+                                ? 'positive'
+                                : 'warning'
+                          }
+                        >
+                          {sale.status.replace(/_/g, ' ')}
+                        </Badge>
+                        {sale.sourceChannel && sale.sourceChannel !== 'POS' ? (
+                          <Badge tone="accent">online</Badge>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -136,9 +149,22 @@ export function SalesPage() {
                 <div className="strong mono">{detail.number}</div>
                 <div className="tiny faint">{formatDate(detail.createdAt)}</div>
               </div>
-              <Badge tone={detail.status === 'voided' ? 'danger' : 'positive'}>
-                {detail.status === 'voided' ? t('sales.voided') : t('sales.completed')}
-              </Badge>
+              <div className="row" style={{ gap: 6 }}>
+                <Badge
+                  tone={
+                    detail.status === 'voided' || detail.status === 'cancelled'
+                      ? 'danger'
+                      : detail.status === 'completed'
+                        ? 'positive'
+                        : 'warning'
+                  }
+                >
+                  {detail.status.replace(/_/g, ' ')}
+                </Badge>
+                {detail.sourceChannel && detail.sourceChannel !== 'POS' ? (
+                  <Badge tone="accent">online</Badge>
+                ) : null}
+              </div>
             </div>
 
             <div className="glass card stack" style={{ gap: 6 }}>

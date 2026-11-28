@@ -9,6 +9,7 @@ export const fa: Dictionary = {
   'nav.products': 'کاتالوگ',
   'nav.inventory': 'انبار',
   'nav.sales': 'فروش‌ها',
+  'nav.storefront': 'فروشگاه آنلاین',
   'nav.reports': 'گزارش‌ها',
   'nav.settings': 'تنظیمات',
 

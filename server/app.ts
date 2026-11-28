@@ -11,6 +11,9 @@ import { cashRoutes } from './routes/cash.routes';
 import { expenseRoutes } from './routes/expense.routes';
 import { partyRoutes } from './routes/party.routes';
 import { purchaseRoutes } from './routes/purchase.routes';
+import { storefrontRoutes } from './routes/storefront.routes';
+import { storeRoutes } from './routes/store.routes';
+import { customerRoutes } from './routes/customer.routes';
 import { pool } from './db/pool';
 
 export function createApp() {
@@ -35,6 +38,11 @@ export function createApp() {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/tenants', tenantRoutes);
+  // Specific mounts first: the tenant-scoped routers below apply requireAuth to
+  // every /api path, so public and customer routes must be reached before them.
+  app.use('/api/storefront', storefrontRoutes);
+  app.use('/api/customer', customerRoutes);
+  app.use('/api/public', storeRoutes);
   app.use('/api', catalogRoutes);
   app.use('/api', inventoryRoutes);
   app.use('/api', salesRoutes);

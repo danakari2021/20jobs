@@ -68,6 +68,7 @@ salesRoutes.get(
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
         branchId: typeof req.query.branchId === 'string' ? req.query.branchId : undefined,
         status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        channel: typeof req.query.channel === 'string' ? req.query.channel : undefined,
         page: Number(req.query.page ?? 1),
         pageSize: Number(req.query.pageSize ?? 50),
       }),

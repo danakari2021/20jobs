@@ -9,6 +9,7 @@ export const ar: Dictionary = {
   'nav.products': 'الكتالوج',
   'nav.inventory': 'المخزون',
   'nav.sales': 'المبيعات',
+  'nav.storefront': 'المتجر الإلكتروني',
   'nav.reports': 'التقارير',
   'nav.settings': 'الإعدادات',
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { INDUSTRIES } from '../../shared/industries';
 import { LOCALE_LABELS, LOCALES, type Locale } from '../../shared/locales';
 import { ApiError } from '../api/client';
@@ -11,6 +11,9 @@ export function AuthPage() {
   const { status, login, register, locale, setLocale } = useApp();
   const { t } = useI18n();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const next = params.get('next');
+  const allowNext = Boolean(next && (next.startsWith('/customer') || next.startsWith('/store')));
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -18,8 +21,10 @@ export function AuthPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (status === 'ready') return <Navigate to="/" replace />;
-  if (status === 'no-tenant') return <Navigate to="/onboarding" replace />;
+  if (status === 'ready') return <Navigate to={next ?? '/'} replace />;
+  if (status === 'no-tenant') {
+    return <Navigate to={allowNext ? (next as string) : '/onboarding'} replace />;
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -28,10 +33,10 @@ export function AuthPage() {
     try {
       if (mode === 'login') {
         await login(email.trim(), password);
-        navigate('/', { replace: true });
+        navigate(next ?? '/', { replace: true });
       } else {
         await register({ email: email.trim(), password, fullName: fullName.trim(), locale });
-        navigate('/onboarding', { replace: true });
+        navigate(allowNext ? (next as string) : '/onboarding', { replace: true });
       }
     } catch (caught) {
       if (caught instanceof ApiError) {

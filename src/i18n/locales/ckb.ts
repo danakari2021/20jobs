@@ -9,6 +9,7 @@ export const ckb: Dictionary = {
   'nav.products': 'کەتەلۆگ',
   'nav.inventory': 'کۆگا',
   'nav.sales': 'فرۆشتنەکان',
+  'nav.storefront': 'فرۆشگای ئۆنلاین',
   'nav.reports': 'ڕاپۆرتەکان',
   'nav.settings': 'ڕێکخستن',
 
